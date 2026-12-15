@@ -8,12 +8,17 @@ Built for Chinese dramas on YouTube with subtitles burned into the picture, wher
 - **Fast.** About a quarter of a second from subtitle to English on a laptop graphics card.
 - **Learns.** Correct a line with **Fix** and it stays corrected. Teach it character names and story words so they come out the same every time.
 
+> **A personal project.** I made this for my own use, mainly watching Chinese dramas on YouTube. I'm sharing it in case it helps others, but it comes as it is, with no promises or support. Whether you use it is up to you.
+
+> **Works offline, but needs a capable computer.** Once installed, it needs no internet at all. Translating runs entirely on your computer, though, so it needs a reasonably modern processor, enough memory, and ideally a graphics card. See [Requirements](#requirements) and [What has been tested](#what-has-been-tested).
+
 ## Requirements
 
 - Windows 10 (version 2004 or later) or Windows 11
 - 64-bit [Python 3.12](https://www.python.org/downloads/) (exactly 3.12: the text reader doesn't support newer versions yet; other versions can stay installed alongside)
-- About 2 GB of disk space
-- A graphics card with at least 2 GB of memory is recommended. Without one, it runs on the processor and is slower.
+- About 2 GB of disk space, plus about 1.4 GB downloaded during installation
+- 16 GB of memory (RAM), as tested; less may work but hasn't been tried
+- A graphics card is strongly recommended. The translator uses about 1.6–1.9 GB of graphics memory, so a card with 4 GB, like the one tested, is a comfortable fit. Without a graphics card it runs on the processor; this hasn't been tested and will be noticeably slower.
 
 ## Install
 
@@ -56,6 +61,39 @@ The app keeps two files in its folder. Neither is uploaded anywhere.
   ```
 
 - **`history.jsonl`** lists every subtitle the app translated and the English it gave. It's there so you can find mistakes, or ask an AI assistant to review it and suggest additions to `memory.json`. It records everything you watch, so delete it whenever you like.
+
+## What has been tested
+
+Only on one laptop, by one person, so far. Treat these numbers as a guide, not a promise.
+
+**The laptop**
+
+| Part | Spec |
+|---|---|
+| Processor | Intel Core i7-11800H (8 cores) |
+| Memory | 16 GB |
+| Graphics | NVIDIA GeForce RTX 3050 Ti Laptop GPU, 4 GB, plus Intel UHD built-in graphics |
+| System | Windows 11 Pro, Python 3.12 |
+| Screens | Laptop screen 1920×1080, plus a second monitor at 1600×900 |
+
+**What it was used for**
+
+Chinese dramas and short dramas on YouTube, in the Vivaldi browser on the second monitor, with Chinese subtitles burned into the picture. These were mostly modern and post-apocalyptic survival stories, with game-style terms, character names and casual speech. It was tested in the normal YouTube view and in full screen.
+
+**Speed and load**
+
+- Reading the subtitle: about 0.1 seconds.
+- Translating it: about 0.1–0.3 seconds. The first line after starting takes a few seconds while the translator loads.
+- Processor: about 8% while watching.
+- Graphics memory: about 1.6–1.9 GB.
+
+**Accuracy**
+
+- **Reading the Chinese** was near-perfect on clear subtitles: across several hundred subtitles, only a handful had one wrong character. Moving graphics and signs are sometimes misread, so a tight box helps.
+- **The English** was understandable for most lines. On its own, about one line in eight still came out wrong in meaning, mostly short slang, jokes, and lines that depend on the previous scene. For example, 当牛马都行 ("We'll work like dogs") came out as "Works for both oxen and horses".
+- **Teaching it helps.** After adding character names and story words to `memory.json`, they came out the same every time. Corrected lines always come out right, and similar lines often improve too.
+
+**Not tested yet:** computers without a graphics card, AMD or Intel Arc graphics cards, Windows 10, websites other than YouTube, and paid streaming services (some block screen capture).
 
 ## Limits
 
