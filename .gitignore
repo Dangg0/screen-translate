@@ -1,0 +1,7 @@
+.venv/
+hymt/
+__pycache__/
+# Personal: what you watched and what the app learned
+history.jsonl
+memory.json
+memory.tmp

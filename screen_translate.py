@@ -1,0 +1,337 @@
+"""Draw a box over Chinese subtitles; the English shows in a small window on top.
+
+Run the self-check with: .venv\\Scripts\\python screen_translate.py --test
+memory.json holds names, terms and corrected lines; history.jsonl records what was translated.
+"""
+import atexit
+import ctypes
+import datetime
+import difflib
+import functools
+import json
+import os
+import queue
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+import tempfile
+import tkinter as tk
+from tkinter import simpledialog
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont, ImageGrab
+from rapidocr_onnxruntime import RapidOCR
+
+CHINESE = re.compile(r"[\u3400-\u9fff]")
+FOLDER = Path(__file__).resolve().parent
+HISTORY = FOLDER / "history.jsonl"
+HYMT = FOLDER / "hymt"  # Tencent Hy-MT3 1.8B and llama.cpp, both run offline
+INTERVAL = 0.15  # seconds between looks; some subtitles last only 0.3 s
+
+PROMPT = "将以下文本翻译为英语，注意只需要输出翻译后的结果，不要额外解释：\n\n"
+# Shown to the translator as earlier work: casual lines, and phrases run together without punctuation.
+EXAMPLES = (
+    ("快走这里不能待了", "Let's go, we can't stay here."),
+    ("他都去了半个钟头了", "He's been gone for half an hour."),
+    ("信不信由你", "Believe it or not, up to you."),
+    ("还差二十块", "Still twenty short."),
+    ("一把刀换两瓶水", "One knife for two bottles of water."),
+    ("怕什么有我在没人敢动你", "Don't be scared. I'm here, nobody will dare touch you."),
+    ("这下够升3级了", "That's enough to upgrade three times."),
+    ("丧尸来了快关门", "Zombies are coming, shut the door!"),
+    ("他嘴角微微上扬", "The corner of his mouth curled up slightly."),
+)
+
+
+def make_reader():
+    # -1: always locate the text first; the default treats a wide strip as one long line.
+    # max 1500: the default enlarges a thin strip to a huge image and takes 2 s instead of 0.1 s.
+    # 2 threads: measured faster than using every core, with a fifth of the processor load.
+    # 0.8: on real videos subtitles scored 0.85 and up, misread signs and moving graphics mostly lower.
+    return RapidOCR(width_height_ratio=-1, det_limit_type="max", det_limit_side_len=1500, intra_op_num_threads=2,
+                    text_score=0.8)
+
+
+def read_chinese(reader, image):
+    found, _ = reader(np.array(image.convert("RGB"))[:, :, ::-1])
+    # shortcut: each screen line is translated alone, join wrapped lines if used for long paragraphs
+    return "\n".join(text for _, text, _ in found or [] if CHINESE.search(text))
+
+
+class Memory:
+    """Names, terms and corrected lines, kept in a JSON file that anyone can edit."""
+
+    def __init__(self, path):
+        self.path, self.stamp, self.terms, self.lines = path, None, {}, {}
+
+    def refresh(self):
+        """Reload when the file changed on disk; True if it did."""
+        stamp = self.path.stat().st_mtime_ns if self.path.exists() else None
+        if stamp == self.stamp:
+            return False
+        saved = json.loads(self.path.read_text(encoding="utf-8")) if stamp else {}
+        self.terms, self.lines, self.stamp = saved.get("terms", {}), saved.get("lines", {}), stamp
+        return True
+
+    def save_line(self, chinese, english):
+        self.refresh()
+        self.lines[chinese] = english
+        temporary = self.path.with_suffix(".tmp")  # written whole, then swapped in, so a crash can't half-write it
+        temporary.write_text(json.dumps({"terms": self.terms, "lines": self.lines}, ensure_ascii=False, indent=1),
+                             encoding="utf-8")
+        os.replace(temporary, self.path)
+
+    def similar(self, text, count=3):
+        """Corrected lines that look like this one, to show the translator as worked examples."""
+        scored = [(difflib.SequenceMatcher(None, text, chinese).ratio(), chinese) for chinese in self.lines]
+        return [(c, self.lines[c]) for score, c in sorted(scored, reverse=True)[:count] if score >= 0.5]
+
+
+memory = Memory(FOLDER / "memory.json")
+
+
+class Translator:
+    """Runs the translation model in a hidden helper program that only this laptop can reach."""
+
+    process = None
+
+    def start(self):
+        if self.process and self.process.poll() is None:
+            return
+        server = str(HYMT / "engine" / "llama-server.exe")
+        hidden = subprocess.CREATE_NO_WINDOW
+        with socket.socket() as probe:  # let Windows pick a free port
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        self.url = f"http://127.0.0.1:{port}"
+        # A fresh key each run: web pages open in a browser could otherwise send it requests.
+        self.key = secrets.token_urlsafe(24)
+        command = [server, "-m", str(HYMT / "model.gguf"), "--host", "127.0.0.1", "--port", str(port),
+                   "--api-key", self.key, "--no-webui", "-ngl", "99", "-c", "4096", "-np", "1", "-t", "2"]
+        # Left alone it would share the work with slower built-in graphics, so pick a graphics card if there is one.
+        devices = subprocess.run([server, "--list-devices"], capture_output=True, text=True, creationflags=hidden)
+        card = re.search(r"(\w+): (?:NVIDIA|AMD|Radeon)", devices.stdout + devices.stderr)
+        if card:
+            command += ["--device", card[1]]
+        self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, creationflags=hidden)
+        # shortcut: a force-killed app leaves the helper running, use a Windows job object if that happens
+        atexit.register(self.process.terminate)
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            if self.process.poll() is not None:
+                raise RuntimeError("the translator could not start")
+            try:
+                urllib.request.urlopen(self.url + "/health", timeout=2).close()
+                return
+            except OSError:  # still loading
+                time.sleep(0.3)
+        self.process.terminate()
+        raise RuntimeError("the translator took too long to start")
+
+    def translate(self, text):
+        if memory.refresh():
+            self.remembered.cache_clear()
+        return self.remembered(text)
+
+    @functools.lru_cache(maxsize=500)
+    def remembered(self, text):
+        known = [memory.lines.get(line) for line in text.split("\n")]
+        if text in memory.lines or all(known):
+            return memory.lines.get(text) or "\n".join(known)
+        self.start()
+        messages = []
+        for chinese, english in EXAMPLES + tuple(memory.similar(text)):
+            messages += [{"role": "user", "content": PROMPT + chinese}, {"role": "assistant", "content": english}]
+        terms = [f"{chinese} 翻译成 {english}" for chinese, english in memory.terms.items() if chinese in text]
+        # The translator's own format for required terms.
+        hint = "参考下面的翻译：\n" + "\n".join(terms) + "\n" if terms else ""
+        messages.append({"role": "user", "content": hint + PROMPT + text})
+        body = json.dumps({"messages": messages,
+                           "temperature": 0, "repeat_penalty": 1.05, "max_tokens": 400}).encode()
+        request = urllib.request.Request(self.url + "/v1/chat/completions", body, {"Content-Type": "application/json",
+                                                                         "Authorization": "Bearer " + self.key})
+        with urllib.request.urlopen(request, timeout=30) as reply:
+            return json.load(reply)["choices"][0]["message"]["content"].strip()
+
+
+translator = Translator()
+
+
+class App:
+    def __init__(self):
+        self.box = None
+        self.paused = False
+        self.shown = None  # (Chinese, English) on screen now
+        self.messages = queue.Queue()
+
+        self.root = root = tk.Tk()
+        root.title("Screen Translate")
+        root.configure(bg="black")
+        root.attributes("-topmost", True)
+        root.geometry(f"900x170+{(root.winfo_screenwidth() - 900) // 2}+40")
+
+        bar = tk.Frame(root, bg="black")
+        bar.pack(side="bottom", fill="x")
+        tk.Button(bar, text="Choose area", command=self.choose).pack(side="left", padx=4, pady=4)
+        self.pause_button = tk.Button(bar, text="Pause", command=self.toggle)
+        self.pause_button.pack(side="left", pady=4)
+        tk.Button(bar, text="Fix", command=self.fix).pack(side="left", padx=4, pady=4)
+        self.label = tk.Label(root, text="Starting...", fg="white", bg="black", font=("Segoe UI", 20))
+        self.label.pack(expand=True, fill="both", padx=8)
+        self.label.bind("<Configure>", lambda e: self.fit())
+        root.minsize(250, 90)
+
+        root.update()
+        # Hide this window from screen capture so it never reads its own text (Windows 10 2004+).
+        user32 = ctypes.windll.user32
+        user32.SetWindowDisplayAffinity(user32.GetParent(root.winfo_id()), 0x11)
+
+        threading.Thread(target=self.work, daemon=True).start()
+        self.show()
+        self.choose()
+
+    def show(self):
+        while not self.messages.empty():
+            self.label.config(text=self.messages.get())
+            self.fit()
+        self.root.after(100, self.show)
+
+    def fit(self):
+        """Size the text to the window, smaller only when a long line needs the room."""
+        width, height = self.label.winfo_width(), self.label.winfo_height()
+        for size in range(max(12, min(90, height // 3)), 11, -2):
+            self.label.config(font=("Segoe UI", -size), wraplength=width - 10)  # negative: pixels
+            if self.label.winfo_reqheight() <= height and self.label.winfo_reqwidth() <= width:
+                break
+
+    def toggle(self):
+        self.paused = not self.paused
+        self.pause_button.config(text="Resume" if self.paused else "Pause")
+
+    def fix(self):
+        """Correct the line on screen; the memory keeps it for next time."""
+        if not self.shown:
+            self.messages.put("Nothing to fix yet. Press Fix while a translation is showing.")
+            return
+        chinese, english = self.shown
+        was_paused, self.paused = self.paused, True  # hold the line still while typing
+        better = simpledialog.askstring(
+            "Fix translation", f"Chinese:  {chinese}\nApp's English:  {english}\n\nCorrect English:",
+            initialvalue=english, parent=self.root)
+        self.paused = was_paused
+        if better and better.strip() and better.strip() != english:
+            memory.save_line(chinese, better.strip())
+            self.shown = (chinese, better.strip())
+            self.messages.put(better.strip())
+
+    def choose(self):
+        """Dim every screen and let the user drag a box."""
+        self.box = None
+        left, top, width, height = (ctypes.windll.user32.GetSystemMetrics(n) for n in (76, 77, 78, 79))
+        cover = tk.Toplevel(self.root, bg="black", cursor="crosshair")
+        cover.overrideredirect(True)
+        cover.geometry(f"{width}x{height}+{left}+{top}")
+        cover.attributes("-alpha", 0.35, "-topmost", True)
+        canvas = tk.Canvas(cover, bg="black", highlightthickness=0)
+        canvas.pack(fill="both", expand=True)
+        outline = canvas.create_rectangle(0, 0, 0, 0, outline="yellow", width=3)
+        start = []
+
+        def press(e):
+            start[:] = [e.x, e.y]
+
+        def drag(e):
+            if start:
+                canvas.coords(outline, *start, e.x, e.y)
+
+        def release(e):
+            if not start:
+                return
+            x1, x2 = sorted((start[0], e.x))
+            y1, y2 = sorted((start[1], e.y))
+            cover.destroy()
+            if x2 - x1 < 20 or y2 - y1 < 15:
+                self.messages.put("That box was too small. Press Choose area and drag again.")
+                return
+            self.box = (left + x1, top + y1, left + x2, top + y2)
+            self.messages.put("Watching for Chinese text...")
+
+        def cancel(_):
+            cover.destroy()
+            self.messages.put("Press Choose area, then drag a box over the Chinese text.")
+
+        canvas.bind("<ButtonPress-1>", press)
+        canvas.bind("<B1-Motion>", drag)
+        canvas.bind("<ButtonRelease-1>", release)
+        cover.bind("<Escape>", cancel)
+        cover.focus_force()
+        self.messages.put("Drag a box over the Chinese text. Esc cancels.")
+
+    def work(self):
+        reader, last_box, last_text = None, None, ""
+        while True:
+            time.sleep(INTERVAL)
+            try:
+                if reader is None:  # load while the box is being drawn
+                    translator.translate("你好")  # the first request is slow, so spend it here
+                    reader = make_reader()
+                box = self.box
+                if box is None or self.paused:
+                    continue
+                text = read_chinese(reader, ImageGrab.grab(box, all_screens=True))
+                # With no new Chinese, the last translation stays up so it can be finished.
+                if not text or (text, box) == (last_text, last_box):
+                    continue
+                english = translator.translate(text)
+                if box == self.box:
+                    self.messages.put(english)
+                    self.shown = (text, english)
+                with HISTORY.open("a", encoding="utf-8") as history:
+                    when = datetime.datetime.now().isoformat(timespec="seconds")
+                    history.write(json.dumps({"time": when, "chinese": text, "english": english}, ensure_ascii=False) + "\n")
+                last_text, last_box = text, box
+            except Exception as error:  # keep watching: one bad look must not end the session
+                self.messages.put(f"Problem, retrying: {error}")
+                time.sleep(3)
+
+
+def self_check():
+    reader = make_reader()
+    font = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 40)
+    for line in ("你怎么现在才来", "我等了你三年"):
+        image = Image.new("RGB", (1400, 110), (90, 120, 100))
+        ImageDraw.Draw(image).text((500, 25), line, font=font, fill="white", stroke_width=3, stroke_fill="black")
+        started = time.time()
+        assert read_chinese(reader, image) == line
+        print(f"read in {time.time() - started:.2f}s:", translator.translate(line))
+    blank = Image.new("RGB", (1400, 110))
+    ImageDraw.Draw(blank).text((500, 25), "English only", font=font, fill="white")
+    assert read_chinese(reader, blank) == ""
+    assert "Lin Yi" in translator.translate("恭喜玩家林逸")
+
+    global memory  # a scratch memory, so the self-check never touches the real one
+    memory = Memory(Path(tempfile.mkdtemp()) / "memory.json")
+    memory.save_line("这女的我要定了", "This woman is mine, I've decided.")
+    assert translator.translate("这女的我要定了") == "This woman is mine, I've decided."
+    assert translator.translate("这女的我要定了\n这女的我要定了").count("mine") == 2
+    print("similar line:", translator.translate("这辆车我要定了"))
+    saved = json.loads(memory.path.read_text(encoding="utf-8"))
+    saved["terms"]["青浅"] = "Azure"
+    memory.path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+    assert "Azure" in translator.translate("青浅修一下"), "a term added to the file is used without restarting"
+    print("OK")
+
+
+if __name__ == "__main__":
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # real pixels, so the drawn box matches the capture
+    if "--test" in sys.argv:
+        self_check()
+    else:
+        App().root.mainloop()
