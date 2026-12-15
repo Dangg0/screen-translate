@@ -32,6 +32,7 @@ CHINESE = re.compile(r"[\u3400-\u9fff]")
 FOLDER = Path(__file__).resolve().parent
 HISTORY = FOLDER / "history.jsonl"
 HYMT = FOLDER / "hymt"  # Tencent Hy-MT3 1.8B and llama.cpp, both run offline
+BACKGROUND = "#141414"  # the window: near-black, softer than pure black around the outlined text
 INTERVAL = 0.15  # seconds between looks; some subtitles last only 0.3 s
 # Longer text overflows the translator, which then answers with one of the examples, so it goes in pieces.
 PIECE = 300  # characters
@@ -200,44 +201,88 @@ class App:
         self.root = root = tk.Tk()
         root.title("Screen Translate")
         root.iconbitmap(default=str(FOLDER / "logo.ico"))  # default: the Fix and Choose area windows get it too
-        root.configure(bg="black")
         root.attributes("-topmost", True)
         root.geometry(f"900x170+{(root.winfo_screenwidth() - 900) // 2}+40")
-
-        bar = tk.Frame(root, bg="black")
-        bar.pack(side="bottom", fill="x")
-        tk.Button(bar, text="Choose area", command=self.choose).pack(side="left", padx=4, pady=4)
-        self.pause_button = tk.Button(bar, text="Pause", command=self.toggle)
-        self.pause_button.pack(side="left", pady=4)
-        tk.Button(bar, text="Fix", command=self.fix).pack(side="left", padx=4, pady=4)
-        self.label = tk.Label(root, text="Starting...", fg="white", bg="black", font=("Segoe UI", 20))
-        self.label.pack(expand=True, fill="both", padx=8)
-        self.label.bind("<Configure>", lambda e: self.fit())
         root.minsize(250, 90)
 
+        self.text, self.redraw = "Starting...", None
+        self.canvas = tk.Canvas(root, bg=BACKGROUND, highlightthickness=0, cursor="fleur")
+        self.canvas.pack(expand=True, fill="both")
+        self.canvas.bind("<Configure>", self.draw_soon)
+        # Drag anywhere to move. Not by handing the drag to Windows: its move loop runs Tk timers mid-call and crashes Python.
+        self.canvas.bind("<ButtonPress-1>", lambda e: setattr(self, "held", (e.x_root - root.winfo_x(), e.y_root - root.winfo_y())))
+        self.canvas.bind("<B1-Motion>", lambda e: root.geometry(f"+{e.x_root - self.held[0]}+{e.y_root - self.held[1]}"))
+
+        # Buttons float over the bottom of the text and show only while the mouse is over the window.
+        self.bar = bar = tk.Frame(root, bg=BACKGROUND)
+        dark = dict(bg="#262626", fg="#e5e5e5", activebackground="#3d3d3d", activeforeground="white",
+                    relief="flat", bd=0, padx=12, pady=3, font=("Segoe UI", 10), cursor="hand2")
+        tk.Button(bar, text="Choose area", command=self.choose, **dark).pack(side="left", padx=(6, 4), pady=6)
+        self.pause_button = tk.Button(bar, text="Pause", command=self.toggle, **dark)
+        self.pause_button.pack(side="left", pady=6)
+        tk.Button(bar, text="Fix", command=self.fix, **dark).pack(side="left", padx=4, pady=6)
+        tk.Button(bar, text="\u2715", command=root.destroy, **dark).pack(side="right", padx=4, pady=6)
+
         root.update()
-        # Hide this window from screen capture so it never reads its own text (Windows 10 2004+).
         user32 = ctypes.windll.user32
-        user32.SetWindowDisplayAffinity(user32.GetParent(root.winfo_id()), 0x11)
+        window = user32.GetParent(root.winfo_id())
+        # No title bar, but keep the sizing border: Windows itself then resizes it smoothly from any edge.
+        style = user32.GetWindowLongW(window, -16)
+        user32.SetWindowLongW(window, -16, style & ~0x00C00000)  # remove WS_CAPTION
+        user32.SetWindowPos(window, 0, 0, 0, 0, 0, 0x27)  # frame changed; same place, size and order
+        # Hide this window from screen capture so it never reads its own text (Windows 10 2004+).
+        user32.SetWindowDisplayAffinity(window, 0x11)
+        # Windows 11: rounded corners, and border and top edge in the window's colour instead of the accent colour.
+        for setting, value in ((33, 2), (34, 0x3a3a3a), (35, 0x141414)):  # colours are 0x00BBGGRR
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(window, setting, ctypes.byref(ctypes.c_int(value)), 4)
 
         threading.Thread(target=self.work, daemon=True).start()
         self.show()
         self.choose()
 
     def show(self):
-        self.root.title("Screen Translate" + (" - memory.json has a mistake" if memory.problem else ""))
         while not self.messages.empty():
-            self.label.config(text=self.messages.get())
-            self.fit()
+            self.text = self.messages.get()
+            self.draw()
+        x, y = self.root.winfo_pointerxy()
+        over = self.root.winfo_containing(x, y) is not None or self.root.grab_current() is not None
+        if over and not self.bar.winfo_ismapped():
+            self.bar.place(relx=0, rely=1, relwidth=1, anchor="sw")
+        elif not over and self.bar.winfo_ismapped():
+            self.bar.place_forget()
         self.root.after(100, self.show)
 
-    def fit(self):
-        """Size the text to the window, smaller only when a long line needs the room."""
-        width, height = self.label.winfo_width(), self.label.winfo_height()
-        for size in range(max(12, min(90, height // 3)), 11, -2):
-            self.label.config(font=("Segoe UI", -size), wraplength=width - 10)  # negative: pixels
-            if self.label.winfo_reqheight() <= height and self.label.winfo_reqwidth() <= width:
+    def draw_soon(self, event=None):
+        """Redraw once the size settles, not on every step of a resize."""
+        if self.redraw:
+            self.root.after_cancel(self.redraw)
+        self.redraw = self.root.after(30, self.draw)
+
+    def draw(self):
+        """Subtitle-style text: white with a dark outline, sized to the window, smaller only when a long line needs the room."""
+        canvas = self.canvas
+        canvas.delete("all")
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        middle = (width / 2, height / 2)
+        # At most a quarter of the height: short lines stay on one line, clear of the buttons when they show.
+        for size in range(max(12, min(90, height // 4)), 11, -2):
+            font = ("Segoe UI Semibold", -size)  # negative: pixels
+            text = canvas.create_text(*middle, text=self.text, font=font, width=width - 20, justify="center")
+            left, top, right, bottom = canvas.bbox(text)
+            if bottom - top <= height - 8 and right - left <= width - 8 or size <= 13:
                 break
+            canvas.delete(text)
+        edge = max(1, size // 16)
+        for dx in (-edge, 0, edge):
+            for dy in (-edge, 0, edge):
+                if dx or dy:
+                    canvas.create_text(middle[0] + dx, middle[1] + dy, text=self.text, font=font,
+                                       width=width - 20, justify="center", fill="black")
+        canvas.itemconfig(text, fill="white")
+        canvas.tag_raise(text)
+        if memory.problem:
+            canvas.create_text(8, 6, anchor="nw", text="memory.json has a mistake", fill="#fbbf24",
+                               font=("Segoe UI", 9))
 
     def toggle(self):
         self.paused = not self.paused

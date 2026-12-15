@@ -39,13 +39,14 @@ Built for Chinese dramas on YouTube with subtitles burned into the picture, wher
 
 1. Start **Screen Translate** from the desktop shortcut. The screen dims.
 2. Drag a box tightly around where the subtitles appear. Leave out channel names and moving graphics.
-3. The English appears in the black window. Drag its edges to resize it; the text grows and shrinks to fit.
+3. The English appears in the dark window, in white with an outline like real subtitles. Drag anywhere on it to move it, and drag any edge or corner to resize it; the text grows and shrinks to fit.
 
-The window's buttons:
+The window has no title bar. Its buttons appear while the mouse is over it:
 
 - **Choose area** draws a new box. Draw it again after scrolling, resizing the video or switching to full screen.
 - **Pause** stops reading the screen.
 - **Fix** corrects the line on screen. Type better English and the app remembers it.
+- **✕** closes the app. It also has a taskbar button.
 
 The first line after starting can take a few seconds while the translator loads.
 
