@@ -4,11 +4,13 @@ Live English subtitles for Chinese videos, games and web pages on Windows. Draw 
 
 Built for Chinese dramas on YouTube with subtitles burned into the picture, where the browser's translate button can't help.
 
-- **Private and free.** Reading and translating both happen on your own computer. Nothing you watch is sent anywhere, and there are no accounts, keys or limits.
+- **Private and free.** Reading and translating both happen on your own computer. The app sends nothing you watch anywhere, and there are no accounts, keys or limits.
 - **Fast.** About a quarter of a second from subtitle to English on a laptop graphics card.
 - **Learns.** Correct a line with **Fix** and it stays corrected. Teach it character names and story words so they come out the same every time.
 
 > **A personal project.** I made this for my own use, mainly watching Chinese dramas on YouTube. I'm sharing it in case it helps others, but it comes as it is, with no promises or support. Whether you use it is up to you.
+
+> **Made and taught with AI.** The app was written with Claude, Anthropic's AI assistant, and I use Claude to teach it better translations. The translating itself is done by an AI model too. See [How AI is used](#how-ai-is-used).
 
 > **Works offline, but needs a capable computer.** Once installed, it needs no internet at all. Translating runs entirely on your computer, though, so it needs a reasonably modern processor, enough memory, and ideally a graphics card. See [Requirements](#requirements) and [What has been tested](#what-has-been-tested).
 
@@ -94,6 +96,16 @@ Chinese dramas and short dramas on YouTube, in the Vivaldi browser on the second
 - **Teaching it helps.** After adding character names and story words to `memory.json`, they came out the same every time. Corrected lines always come out right, and similar lines often improve too.
 
 **Not tested yet:** computers without a graphics card, AMD or Intel Arc graphics cards, Windows 10, websites other than YouTube, and paid streaming services (some block screen capture).
+
+## How AI is used
+
+To be open about it, AI is involved in three ways.
+
+1. **Building it.** The app, the installer and this README were written by Claude (Anthropic's AI assistant, in Claude Code), following my requests and feedback. Claude also tested it on my laptop and measured the speed and accuracy figures above, while I watched and tried it out. I decided what it should do and tried each version, but the code itself was written by AI.
+2. **Translating.** The English comes from Tencent's Hy-MT3 translation model, an AI model that runs on your own computer. Like any machine translation, it makes mistakes and can sound confident when it's wrong.
+3. **Teaching it.** After watching, I ask Claude to read `history.jsonl`, find wrong or inconsistent translations, and add names, terms and corrected lines to `memory.json`. Most of the corrections in my own memory file came from Claude, not from me.
+
+**What this means for privacy.** The app itself never goes online. But when I ask Claude to review my history, the subtitles in that history are sent to Anthropic, because Claude runs online. Reviews are optional and up to you: you can teach the app by hand, ask any AI assistant you trust, or not teach it at all. My own `memory.json` and `history.jsonl` are not included in this project.
 
 ## Limits
 
