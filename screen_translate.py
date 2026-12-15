@@ -199,6 +199,7 @@ class App:
 
         self.root = root = tk.Tk()
         root.title("Screen Translate")
+        root.iconbitmap(default=str(FOLDER / "logo.ico"))  # default: the Fix and Choose area windows get it too
         root.configure(bg="black")
         root.attributes("-topmost", True)
         root.geometry(f"900x170+{(root.winfo_screenwidth() - 900) // 2}+40")
@@ -383,6 +384,8 @@ def self_check():
 
 if __name__ == "__main__":
     ctypes.windll.shcore.SetProcessDpiAwareness(2)  # real pixels, so the drawn box matches the capture
+    # Its own taskbar button and icon, instead of being grouped under Python's.
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ScreenTranslate")
     if "--test" in sys.argv:
         self_check()
     else:

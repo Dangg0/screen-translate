@@ -1,3 +1,5 @@
+<img src="logo.png" alt="Screen Translate logo" width="96" align="right">
+
 # Screen Translate
 
 Live English subtitles for Chinese videos, games and web pages on Windows. Draw a box over Chinese text on your screen, and the English appears in a small window you can place anywhere, even on top of a full-screen video.

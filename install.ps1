@@ -64,6 +64,7 @@ $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
 $link.TargetPath = Join-Path $PSScriptRoot '.venv\Scripts\pythonw.exe'
 $link.Arguments = 'screen_translate.py'
 $link.WorkingDirectory = $PSScriptRoot
+$link.IconLocation = Join-Path $PSScriptRoot 'logo.ico'
 $link.Save()
 
 Write-Host ''
