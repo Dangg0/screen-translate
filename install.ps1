@@ -41,7 +41,20 @@ if ($LASTEXITCODE -ne 0) { throw 'Installing the Python packages failed.' }
 # 3. Translation engine (llama.cpp) and model (Tencent Hy-MT3 1.8B)
 New-Item -ItemType Directory -Force hymt | Out-Null
 Get-Checked $Engine.Url 'hymt\engine.zip' $Engine.Sha
-if (-not (Test-Path hymt\engine\llama-server.exe)) { Expand-Archive -Force hymt\engine.zip hymt\engine }
+# The engine folder records which zip it was unzipped from, so a newly pinned engine or an unfinished unzip is
+# redone. It is unzipped beside the old one and swapped in whole, so the running app's engine is never half-deleted.
+$from = 'hymt\engine\unzipped-from.txt'
+if (-not (Test-Path $from) -or (Get-Content $from) -ne $Engine.Sha) {
+    Remove-Item -Recurse -Force hymt\engine.new, hymt\engine.old -ErrorAction SilentlyContinue
+    Expand-Archive hymt\engine.zip hymt\engine.new
+    Set-Content hymt\engine.new\unzipped-from.txt $Engine.Sha
+    if (Test-Path hymt\engine) {
+        try { Rename-Item hymt\engine engine.old }  # fails as a whole while the app has engine files open
+        catch { throw 'Could not replace the old engine. Close Screen Translate, then run this again.' }
+    }
+    Rename-Item hymt\engine.new engine
+    Remove-Item -Recurse -Force hymt\engine.old -ErrorAction SilentlyContinue
+}
 Get-Checked $Model.Url 'hymt\model.gguf' $Model.Sha
 if (-not (Test-Path hymt\LICENSE.txt)) { & curl.exe -sL --fail -o hymt\LICENSE.txt $ModelLicense }
 

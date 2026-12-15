@@ -93,7 +93,8 @@ class Memory:
         self.refresh()
         if self.problem:  # saving now would overwrite the person's unfinished edits
             raise ValueError(self.problem)
-        self.lines[chinese] = english
+        # A new dict, not a change to the old one, which the translating thread may be reading right now.
+        self.lines = {**self.lines, chinese: english}
         temporary = self.path.with_suffix(".tmp")  # written whole, then swapped in, so a crash can't half-write it
         temporary.write_text(json.dumps({"terms": self.terms, "lines": self.lines}, ensure_ascii=False, indent=1),
                              encoding="utf-8")
@@ -310,9 +311,13 @@ class App:
                 if box == self.box:
                     self.messages.put(english)
                     self.shown = (text, english)
-                with HISTORY.open("a", encoding="utf-8") as history:
-                    when = datetime.datetime.now().isoformat(timespec="seconds")
-                    history.write(json.dumps({"time": when, "chinese": text, "english": english}, ensure_ascii=False) + "\n")
+                try:
+                    with HISTORY.open("a", encoding="utf-8") as history:
+                        when = datetime.datetime.now().isoformat(timespec="seconds")
+                        history.write(json.dumps({"time": when, "chinese": text, "english": english},
+                                                 ensure_ascii=False) + "\n")
+                except OSError:  # e.g. open in Excel, which locks it; the history is optional, the translation is not
+                    pass
                 last_text, last_box = text, box
             except Exception as error:  # keep watching: one bad look must not end the session
                 self.messages.put(f"Problem, retrying: {error}")
@@ -335,7 +340,9 @@ def self_check():
 
     global memory  # a scratch memory, so the self-check never touches the real one
     memory = Memory(Path(tempfile.mkdtemp()) / "memory.json")
+    reading = iter(memory.lines)  # as the translating thread might be, while Fix saves
     memory.save_line("这女的我要定了", "This woman is mine, I've decided.")
+    list(reading)  # would raise "dictionary changed size during iteration" if saving changed the dict in place
     assert translator.translate("这女的我要定了") == "This woman is mine, I've decided."
     assert translator.translate("这女的我要定了\n这女的我要定了").count("mine") == 2
     print("similar line:", translator.translate("这辆车我要定了"))
