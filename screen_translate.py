@@ -69,18 +69,30 @@ class Memory:
 
     def __init__(self, path):
         self.path, self.stamp, self.terms, self.lines = path, None, {}, {}
+        self.problem = None  # why the file on disk could not be loaded, if it couldn't
 
     def refresh(self):
-        """Reload when the file changed on disk; True if it did."""
+        """Reload when the file changed on disk; True if it did. A broken file keeps the last good copy."""
         stamp = self.path.stat().st_mtime_ns if self.path.exists() else None
         if stamp == self.stamp:
             return False
-        saved = json.loads(self.path.read_text(encoding="utf-8")) if stamp else {}
-        self.terms, self.lines, self.stamp = saved.get("terms", {}), saved.get("lines", {}), stamp
+        self.stamp = stamp  # a broken file is reported once, not retried on every subtitle
+        try:
+            # utf-8-sig: Notepad can save with an invisible byte-order mark at the start.
+            saved = json.loads(self.path.read_text(encoding="utf-8-sig")) if stamp else {}
+            terms, lines = saved.get("terms", {}), saved.get("lines", {})
+            if not (isinstance(terms, dict) and isinstance(lines, dict)):
+                raise ValueError('"terms" and "lines" must each be a list in { }')
+        except (ValueError, AttributeError) as error:  # bad JSON, bad text encoding, or the wrong shape
+            self.problem = f"{self.path.name} has a mistake ({error}). Using the last good copy until it's fixed."
+            return False
+        self.terms, self.lines, self.problem = terms, lines, None
         return True
 
     def save_line(self, chinese, english):
         self.refresh()
+        if self.problem:  # saving now would overwrite the person's unfinished edits
+            raise ValueError(self.problem)
         self.lines[chinese] = english
         temporary = self.path.with_suffix(".tmp")  # written whole, then swapped in, so a crash can't half-write it
         temporary.write_text(json.dumps({"terms": self.terms, "lines": self.lines}, ensure_ascii=False, indent=1),
@@ -198,6 +210,7 @@ class App:
         self.choose()
 
     def show(self):
+        self.root.title("Screen Translate" + (" - memory.json has a mistake" if memory.problem else ""))
         while not self.messages.empty():
             self.label.config(text=self.messages.get())
             self.fit()
@@ -227,7 +240,11 @@ class App:
             initialvalue=english, parent=self.root)
         self.paused = was_paused
         if better and better.strip() and better.strip() != english:
-            memory.save_line(chinese, better.strip())
+            try:
+                memory.save_line(chinese, better.strip())
+            except ValueError as error:
+                self.messages.put(f"Not saved: {error}")
+                return
             self.shown = (chinese, better.strip())
             self.messages.put(better.strip())
 
@@ -326,6 +343,18 @@ def self_check():
     saved["terms"]["青浅"] = "Azure"
     memory.path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
     assert "Azure" in translator.translate("青浅修一下"), "a term added to the file is used without restarting"
+
+    good = memory.path.read_text(encoding="utf-8")
+    memory.path.write_text(good.replace('"Azure"', '"Azure",,'), encoding="utf-8")  # a typo while editing
+    assert "Azure" in translator.translate("青浅修一下好吗"), "a broken file keeps the last good memory"
+    assert memory.problem and "memory.json" in memory.problem
+    try:
+        memory.save_line("好渴啊", "So thirsty.")
+        raise AssertionError("Fix must not overwrite a file that is being edited")
+    except ValueError:
+        assert ",," in memory.path.read_text(encoding="utf-8")
+    memory.path.write_bytes(b"\xef\xbb\xbf" + good.replace("Azure", "Teal").encode())  # Notepad's byte-order mark
+    assert "Teal" in translator.translate("青浅修一下好吗") and not memory.problem
     print("OK")
 
 
