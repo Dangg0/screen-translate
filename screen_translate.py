@@ -33,6 +33,8 @@ FOLDER = Path(__file__).resolve().parent
 HISTORY = FOLDER / "history.jsonl"
 HYMT = FOLDER / "hymt"  # Tencent Hy-MT3 1.8B and llama.cpp, both run offline
 INTERVAL = 0.15  # seconds between looks; some subtitles last only 0.3 s
+# Longer text overflows the translator, which then answers with one of the examples, so it goes in pieces.
+PIECE = 300  # characters
 
 PROMPT = "将以下文本翻译为英语，注意只需要输出翻译后的结果，不要额外解释：\n\n"
 # Shown to the translator as earlier work: casual lines, and phrases run together without punctuation.
@@ -128,8 +130,10 @@ class Translator:
         command = [server, "-m", str(HYMT / "model.gguf"), "--host", "127.0.0.1", "--port", str(port),
                    "--api-key", self.key, "--no-webui", "-ngl", "99", "-c", "4096", "-np", "1", "-t", "2"]
         # Left alone it would share the work with slower built-in graphics, so pick a graphics card if there is one.
+        # NVIDIA first: on Ryzen laptops the built-in "AMD Radeon(TM) Graphics" is listed before the NVIDIA card.
         devices = subprocess.run([server, "--list-devices"], capture_output=True, text=True, creationflags=hidden)
-        card = re.search(r"(\w+): (?:NVIDIA|AMD|Radeon)", devices.stdout + devices.stderr)
+        listing = devices.stdout + devices.stderr
+        card = re.search(r"(\w+): NVIDIA", listing) or re.search(r"(\w+): (?:AMD|Radeon)", listing)
         if card:
             command += ["--device", card[1]]
         self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -158,6 +162,15 @@ class Translator:
         known = [memory.lines.get(line) for line in text.split("\n")]
         if text in memory.lines or all(known):
             return memory.lines.get(text) or "\n".join(known)
+        lines = text.split("\n")
+        if len(text) > PIECE and len(lines) > 1:  # whole lines per piece, so no sentence is cut in two
+            pieces, piece = [], []
+            for line in lines:
+                if piece and len("\n".join(piece + [line])) > PIECE:
+                    pieces.append(piece)
+                    piece = []
+                piece.append(line)
+            return "\n".join(self.remembered("\n".join(piece)) for piece in pieces + [piece])
         self.start()
         messages = []
         for chinese, english in EXAMPLES + tuple(memory.similar(text)):
@@ -337,6 +350,9 @@ def self_check():
     ImageDraw.Draw(blank).text((500, 25), "English only", font=font, fill="white")
     assert read_chinese(reader, blank) == ""
     assert "Lin Yi" in translator.translate("恭喜玩家林逸")
+    paragraph = "我们来到了一座废弃的城市，街道上到处都是丧尸。为了活下去，我们必须在天黑之前找到食物和水。"
+    page = translator.translate("\n".join(paragraph + str(n) for n in range(30)))  # about one screen of article
+    assert page.lower().count("zombie") >= 25 and "half an hour" not in page, "long text must not overflow"
 
     global memory  # a scratch memory, so the self-check never touches the real one
     memory = Memory(Path(tempfile.mkdtemp()) / "memory.json")
